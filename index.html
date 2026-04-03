@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Zoom SDK Inspector – Bookmarklet Installer</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 720px; margin: 60px auto; padding: 0 20px; color: #222; line-height: 1.6; }
+  h1 { font-size: 24px; }
+  #bookmarklet-link { display: inline-block; margin: 20px 0; padding: 14px 28px; background: #0b84ff; color: white; text-decoration: none; border-radius: 10px; font-size: 16px; font-weight: 600; cursor: grab; }
+  #bookmarklet-link:hover { background: #0070e0; }
+  .instructions { background: #f5f5f7; padding: 20px; border-radius: 10px; margin: 20px 0; }
+  .instructions li { margin: 8px 0; }
+  code { background: #e8e8ea; padding: 2px 6px; border-radius: 4px; font-size: 13px; }
+  .raw-code { background: #1a1a1a; color: #0f0; padding: 16px; border-radius: 10px; font-family: monospace; font-size: 11px; word-break: break-all; max-height: 240px; overflow-y: auto; margin: 20px 0; }
+  .what-it-does { margin: 20px 0; }
+  .what-it-does dt { font-weight: 600; margin-top: 12px; }
+  .what-it-does dd { margin-left: 20px; color: #555; }
+</style>
+</head>
+<body>
+<h1>Zoom SDK Inspector</h1>
+<p>A bookmarklet that extracts Zoom Web SDK configuration from any Jumbo platform site. Scans both the parent page and same-origin iframes.</p>
+
+<div class="instructions">
+  <strong>Installation:</strong>
+  <ol>
+    <li>Drag the blue button below to your bookmarks bar</li>
+    <li>Navigate to any Jumbo site with Zoom SDK embedded</li>
+    <li>Click the bookmarklet &mdash; a HUD appears in the bottom-right</li>
+    <li>Click the HUD to copy all values as JSON to your clipboard</li>
+  </ol>
+</div>
+
+<a id="bookmarklet-link">📋 Zoom SDK Inspector</a>
+
+<dl class="what-it-does">
+  <dt>Zoom SDK Version</dt>
+  <dd>Parses <code>&lt;script src="https://source.zoom.us/X.X.X/..."&gt;</code> tags (parent page + iframes)</dd>
+  <dt>SAB Origin Trial Token</dt>
+  <dd>Finds <code>&lt;meta http-equiv="origin-trial"&gt;</code> for <code>UnrestrictedSharedArrayBuffer</code>, decodes the base64 payload to show origin, expiry, and subdomain scope (parent page + iframes)</dd>
+  <dt>Zoom App Key</dt>
+  <dd>Searches inline scripts, <code>ZoomMtg</code> globals, <code>js/index.js</code>, and same-origin scripts for <code>sdkKey</code> / <code>appKey</code> patterns. Excludes Firebase/Google keys.</dd>
+</dl>
+
+<p><strong>Clipboard output:</strong> Tab-separated columns that paste directly into Coda.</p>
+<div class="raw-code">URL &#9; SDK Version &#9; SAB Token &#9; SAB Origin &#9; SAB Expiry &#9; App Key</div>
+
+<script>
+// Build the bookmarklet href dynamically to avoid HTML entity encoding issues
+var code = function() {
+  var D = { ver: null, sabToken: null, sabDecoded: null, appKey: null };
+
+  // HUD
+  var hud = document.createElement("div");
+  hud.style.cssText = "position:fixed;bottom:20px;right:20px;background:rgba(0,0,0,0.92);color:white;padding:20px;border-radius:12px;z-index:999999;font-size:13px;font-family:monospace;max-width:520px;line-height:1.8;box-shadow:0 4px 24px rgba(0,0,0,0.5);cursor:default";
+  document.body.appendChild(hud);
+
+  function esc(s) { return s.replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+  function upd() {
+    var h = '<b style="font-size:15px;color:#0b84ff">Zoom SDK Inspector</b><br><br>';
+
+    h += "<b>SDK Version:</b> " + (D.ver
+      ? '<span style="color:limegreen;font-size:15px">' + esc(D.ver) + "</span>"
+      : '<span style="color:orange">not found</span>') + "<br><br>";
+
+    h += "<b>SAB Origin Trial:</b> ";
+    if (D.sabToken) {
+      h += '<span style="color:limegreen;font-size:14px">PRESENT</span><br>';
+      if (D.sabDecoded) {
+        var exp = new Date(D.sabDecoded.expiry * 1000).toISOString().split("T")[0];
+        h += '<span style="color:#ccc;font-size:12px">';
+        h += "&nbsp;&nbsp;Origin: <b>" + esc(D.sabDecoded.origin) + "</b><br>";
+        h += "&nbsp;&nbsp;Expiry: <b>" + exp + "</b><br>";
+        h += "&nbsp;&nbsp;Subdomain: " + D.sabDecoded.isSubdomain;
+        h += "</span><br>";
+      }
+      h += '<div style="margin:6px 0;padding:8px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.15);border-radius:6px;word-break:break-all;font-size:10px;color:#7df;max-height:60px;overflow-y:auto">' + esc(D.sabToken) + "</div>";
+    } else {
+      h += '<span style="color:#f55;font-size:14px">NOT FOUND</span><br>';
+    }
+
+    h += "<b>Zoom App Key:</b> " + (D.appKey
+      ? '<span style="color:limegreen;font-size:15px">' + esc(D.appKey) + "</span>"
+      : '<span style="color:orange">not found</span>') + "<br>";
+
+    h += '<br><span style="color:#888;font-size:11px">Click to copy for Coda & close</span>';
+    hud.innerHTML = h;
+  }
+
+  // Collect all documents to scan: parent + same-origin iframes
+  function getDocs() {
+    var docs = [document];
+    try {
+      var iframes = document.querySelectorAll("iframe");
+      for (var i = 0; i < iframes.length; i++) {
+        try {
+          var idoc = iframes[i].contentDocument || (iframes[i].contentWindow && iframes[i].contentWindow.document);
+          if (idoc) docs.push(idoc);
+        } catch (e) { /* cross-origin, skip */ }
+      }
+    } catch (e) {}
+    return docs;
+  }
+
+  // Collect all windows to check globals
+  function getWindows() {
+    var wins = [window];
+    try {
+      var iframes = document.querySelectorAll("iframe");
+      for (var i = 0; i < iframes.length; i++) {
+        try {
+          var iwin = iframes[i].contentWindow;
+          if (iwin) wins.push(iwin);
+        } catch (e) {}
+      }
+    } catch (e) {}
+    return wins;
+  }
+
+  var docs = getDocs();
+  var wins = getWindows();
+
+  // 1. SDK Version — scan all docs for zoom.us script tags
+  for (var d = 0; d < docs.length && !D.ver; d++) {
+    var scripts = docs[d].querySelectorAll("script[src]");
+    for (var i = 0; i < scripts.length; i++) {
+      var m = scripts[i].src.match(/source\.zoom\.us\/([\d.]+)\//);
+      if (m) { D.ver = m[1]; break; }
+    }
+    if (!D.ver) {
+      for (var i = 0; i < scripts.length; i++) {
+        var m2 = scripts[i].src.match(/zoom-meeting-([\d.]+)\.min\.js/);
+        if (m2) { D.ver = m2[1]; break; }
+      }
+    }
+  }
+
+  // 2. SAB Origin Trial Token — scan all docs for meta origin-trial
+  for (var d = 0; d < docs.length && !D.sabToken; d++) {
+    var otMetas = docs[d].querySelectorAll('meta[http-equiv="origin-trial"]');
+    for (var i = 0; i < otMetas.length; i++) {
+      var token = otMetas[i].getAttribute("content");
+      if (token) {
+        try {
+          var raw = atob(token);
+          var jsonStart = raw.indexOf("{");
+          if (jsonStart > -1) {
+            var jsonStr = raw.substring(jsonStart);
+            var obj = JSON.parse(jsonStr);
+            if (obj.feature && obj.feature.toLowerCase().indexOf("sharedarraybuffer") > -1) {
+              D.sabToken = token;
+              D.sabDecoded = obj;
+              break;
+            }
+          }
+        } catch (e) {
+          D.sabToken = token;
+        }
+      }
+    }
+  }
+
+  // Helper: is this a Google/Firebase key? Exclude from Zoom detection.
+  function isGoogleKey(k) {
+    return k && k.indexOf("AIza") === 0;
+  }
+
+  // 3. Zoom App Key
+
+  // Strategy A (most reliable): parse sdkKey from iframe src URLs
+  if (!D.appKey) {
+    var iframes = document.querySelectorAll("iframe");
+    for (var i = 0; i < iframes.length && !D.appKey; i++) {
+      var src = iframes[i].src || "";
+      if (src.indexOf("zoom") > -1 || src.indexOf("sdkKey") > -1 || src.indexOf("appKey") > -1) {
+        try {
+          var u = new URL(src);
+          var sk = u.searchParams.get("sdkKey") || u.searchParams.get("appKey");
+          if (sk && !isGoogleKey(sk)) D.appKey = sk;
+        } catch(e) {}
+      }
+    }
+  }
+
+  // Strategy B: check ZoomMtg globals in all windows
+  if (!D.appKey) {
+    for (var w = 0; w < wins.length && !D.appKey; w++) {
+      try {
+        var zm = wins[w].ZoomMtg;
+        if (zm) {
+          var zmKeys = ["_sdkKey", "sdkKey", "_apiKey", "apiKey", "_appKey"];
+          for (var k = 0; k < zmKeys.length; k++) {
+            if (zm[zmKeys[k]] && !isGoogleKey(zm[zmKeys[k]])) {
+              D.appKey = zm[zmKeys[k]]; break;
+            }
+          }
+        }
+      } catch (e) {}
+    }
+  }
+
+  // Strategy C: scan inline scripts in all docs
+  var keyPatterns = [
+    /sdkKey\s*[:=]\s*["']([A-Za-z0-9_-]{20,})["']/,
+    /appKey\s*[:=]\s*["']([A-Za-z0-9_-]{20,})["']/,
+    /SDK_KEY\s*[:=]\s*["']([A-Za-z0-9_-]{20,})["']/,
+    /APP_KEY\s*[:=]\s*["']([A-Za-z0-9_-]{20,})["']/,
+    /client_id\s*[:=]\s*["']([A-Za-z0-9_-]{20,})["']/
+  ];
+
+  if (!D.appKey) {
+    for (var d = 0; d < docs.length && !D.appKey; d++) {
+      var inlineScripts = docs[d].querySelectorAll("script:not([src])");
+      for (var i = 0; i < inlineScripts.length && !D.appKey; i++) {
+        var txt = inlineScripts[i].textContent || "";
+        for (var p = 0; p < keyPatterns.length; p++) {
+          var km = txt.match(keyPatterns[p]);
+          if (km && !isGoogleKey(km[1])) { D.appKey = km[1]; break; }
+        }
+      }
+    }
+  }
+
+  // Strategy D: fetch and parse js/index.js and same-origin scripts
+  if (!D.appKey) {
+    var scriptSrcs = [];
+    for (var d = 0; d < docs.length; d++) {
+      var sc = docs[d].querySelectorAll("script[src]");
+      for (var i = 0; i < sc.length; i++) {
+        if (sc[i].src && sc[i].src.indexOf("index.js") > -1) {
+          scriptSrcs.push(sc[i].src);
+        }
+      }
+    }
+    for (var d = 0; d < docs.length; d++) {
+      var sc = docs[d].querySelectorAll("script[src]");
+      var docOrigin = "";
+      try { docOrigin = docs[d].location.origin; } catch(e) { docOrigin = window.location.origin; }
+      for (var i = 0; i < sc.length; i++) {
+        if (sc[i].src && sc[i].src.indexOf(docOrigin) === 0 && sc[i].src.indexOf("zoom.us") === -1) {
+          if (scriptSrcs.indexOf(sc[i].src) === -1) scriptSrcs.push(sc[i].src);
+        }
+      }
+    }
+    (function scanNext(idx) {
+      if (idx >= scriptSrcs.length || D.appKey) { upd(); return; }
+      fetch(scriptSrcs[idx], { cache: "no-store" }).then(function(r) { return r.text(); }).then(function(code) {
+        for (var p = 0; p < keyPatterns.length; p++) {
+          var km = code.match(keyPatterns[p]);
+          if (km && !isGoogleKey(km[1])) { D.appKey = km[1]; break; }
+        }
+        upd();
+        scanNext(idx + 1);
+      }).catch(function() { scanNext(idx + 1); });
+    })(0);
+  }
+
+  upd();
+
+  // Click to copy — tab-separated for Coda paste
+  hud.onclick = function() {
+    var expiry = "";
+    if (D.sabDecoded && D.sabDecoded.expiry) {
+      expiry = new Date(D.sabDecoded.expiry * 1000).toISOString().split("T")[0];
+    }
+    var origin = (D.sabDecoded && D.sabDecoded.origin) || "";
+    // Tab-separated with header row for Coda paste
+    var headers = ["URL", "SDK Version", "SAB Token", "SAB Origin", "SAB Expiry", "App Key"];
+    var cols = [
+      window.location.href,
+      D.ver || "",
+      D.sabToken || "",
+      origin,
+      expiry,
+      D.appKey || ""
+    ];
+    navigator.clipboard.writeText(headers.join("\t") + "\n" + cols.join("\t"));
+    hud.innerHTML = '<b style="color:limegreen">Copied to clipboard!</b><br><span style="color:#888;font-size:11px">Tab-separated: URL, SDK Version, SAB Token, SAB Origin, SAB Expiry, App Key</span>';
+    setTimeout(function() { hud.remove(); }, 4000);
+  };
+};
+
+// Convert function body to bookmarklet href
+var body = code.toString();
+body = body.substring(body.indexOf("{") + 1, body.lastIndexOf("}")).trim();
+document.getElementById("bookmarklet-link").href = "javascript:void((function(){" + encodeURIComponent(body) + "})())";
+</script>
+
+</body>
+</html>
